@@ -1,0 +1,16 @@
+<section id="loading-screen" class="loading-screen" aria-labelledby="loading-stage" hidden>
+    <div class="loading-heading"><span class="loading-mark" aria-hidden="true">♞</span><div><h2 id="loading-stage" role="status" aria-live="polite">Preparing…</h2><p id="loading-account" class="muted"></p></div></div>
+    <dl class="loading-counts">
+        <div><dt>Retrieved</dt><dd id="count-retrieved">0</dd></div>
+        <div><dt>Processed</dt><dd id="count-processed">0</dd></div>
+        <div><dt>Valid games</dt><dd id="count-valid">0</dd></div>
+    </dl>
+    <label id="processing-caption" for="processing-progress">PGN processing</label>
+    <progress id="processing-progress" max="1" value="0"></progress>
+    <details class="loading-details"><summary>Loading details</summary>
+        <p id="archive-progress" class="muted"></p>
+        <dl class="excluded-counts"><div><dt>Unreadable / empty</dt><dd id="count-unreadable">0</dd></div><div><dt>Duplicates</dt><dd id="count-duplicates">0</dd></div><div><dt>Other archive exclusions</dt><dd id="count-archive_excluded">0</dd></div></dl>
+        <p class="muted">Loads up to 1,000 recent standard-chess games for reuse by filters, then applies your game limit. The bar measures PGN processing only.</p>
+    </details>
+    <div class="loading-actions"><button id="cancel-loading" type="button">Cancel loading</button><button id="resume-loading" type="button" hidden>Resume progress</button></div>
+</section>

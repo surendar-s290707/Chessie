@@ -4,40 +4,39 @@ import re
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
 def normalize_move(move):
+    # Replace queenside castling first so the shorter pattern cannot split it.
     return (
-        move.replace("0-0-0", "O-O-O")  # Fix: Check queenside castling first
-            .replace("0-0", "O-O")      # Then check kingside castling
-            .replace("+", "")
-            .replace("#", "")
-            .replace("!", "")
-            .replace("?", "")
-            .lower()
+        move.replace("0-0-0", "O-O-O")
+        .replace("0-0", "O-O")
+        .replace("+", "")
+        .replace("#", "")
+        .replace("!", "")
+        .replace("?", "")
+        .lower()
     )
 
+
 def clean_pgn_moves(pgn):
-    # Removes move numbers like "1." "2."
+    # This cleans opening-book move text, not a complete game PGN.
     cleaned = re.sub(r"\d+\.", "", pgn)
-    # Removes extra spaces
-    cleaned = " ".join(cleaned.split())
-    return cleaned.strip()
+    return " ".join(cleaned.split())
+
 
 def load_openings():
-    # Fix: Use a list to prevent identical move lines from overwriting each other
+    # A list preserves separate opening names with identical move sequences.
     opening_book = []
-
     files = ["a.tsv", "a_2.tsv", "b.tsv", "c.tsv", "d.tsv", "e.tsv"]
 
-    for file in files:
-        path = os.path.join(BASE_DIR, file)
+    for filename in files:
+        path = os.path.join(BASE_DIR, filename)
 
         if not os.path.exists(path):
             continue
 
-        with open(path, encoding="utf-8") as f:
-            reader = csv.reader(f, delimiter="\t")
-            
-            # Skip the header row
+        with open(path, encoding="utf-8") as opening_file:
+            reader = csv.reader(opening_file, delimiter="\t")
             next(reader, None)
 
             for row in reader:
@@ -45,7 +44,7 @@ def load_openings():
                     continue
 
                 eco = row[0]
-                full_name = row[1].strip() 
+                full_name = row[1].strip()
                 pgn_moves = row[2]
 
                 cleaned_moves = clean_pgn_moves(pgn_moves)
@@ -58,9 +57,8 @@ def load_openings():
 
     return opening_book
 
+
 def find_opening(moves, opening_book):
-    # Fix: Removed arbitrary [:30] ply limitation to allow deep variation matching
-    game_moves = moves
     candidates = []
 
     for entry in opening_book:
@@ -71,8 +69,8 @@ def find_opening(moves, opening_book):
             continue
 
         depth = 0
-        for gm, om in zip(game_moves, opening_list):
-            if normalize_move(gm) == normalize_move(om):
+        for game_move, opening_move in zip(moves, opening_list):
+            if normalize_move(game_move) == normalize_move(opening_move):
                 depth += 1
             else:
                 break
@@ -80,27 +78,24 @@ def find_opening(moves, opening_book):
         if depth == 0:
             continue
 
-        # Calculate exactly how much of the book line was matched
         match_percentage = (depth / opening_length) * 100.0
 
         candidates.append({
             "eco": entry["eco"],
-            "name": entry["name"], 
+            "name": entry["name"],
             "match_depth": depth,
-            "opening_length": opening_length,
             "match_percentage": match_percentage
         })
 
     if not candidates:
         return None
 
-    # Sorts by:
-    # 1. Match Depth (higher is better)
-    # 2. Match Percentage (higher is better, naturally breaking length ties)
+    # Prefer deeper prefixes, then a larger fraction of the book line.
+    # Partial matches remain eligible; exact ties retain book order.
     candidates.sort(
-        key=lambda x: (
-            x["match_depth"], 
-            x["match_percentage"]
+        key=lambda candidate: (
+            candidate["match_depth"],
+            candidate["match_percentage"]
         ),
         reverse=True
     )

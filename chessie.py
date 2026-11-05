@@ -51,7 +51,7 @@ def castling_delay(moves):
 
 def get_games(
     username,
-    num_games=50,
+    num_games=100,
     color="all",
     time_class="all"
 ):
@@ -129,32 +129,37 @@ def get_games(
 
     return games
 
-def analyze_openings(username,num_games=50,color="all",time_class="all"):
+def analyze_openings(username,num_games=100,color="all",time_class="all", prepared_games=None):
     
     
 
-    games = get_games(
-    username,
-    num_games,
-    color,
-    time_class
-    )
+    # The workspace supplies games parsed once for statistics and history.
+    if prepared_games is not None:
+        games = prepared_games
+        tree = white_tree = black_tree = {}
+    else:
+        games = get_games(
+        username,
+        num_games,
+        color,
+        time_class
+        )
 
-    from position_tree import build_position_tree
+        from position_tree import build_position_tree
 
-    tree = build_position_tree(games)
-    print(len(tree))
+        tree = build_position_tree(games)
+        print(len(tree))
     
-    print("\n========== EXPLORER TEST ==========")
+        print("\n========== EXPLORER TEST ==========")
 
-    result = get_next_moves(
-        games,
-        ["e4"]
-    )
+        result = get_next_moves(
+            games,
+            ["e4"]
+        )
 
-    print(result)
+        print(result)
 
-    print("===================================\n")
+        print("===================================\n")
     if games is None:
         return {
             "error": "Failed to fetch archives"
@@ -186,46 +191,64 @@ def analyze_openings(username,num_games=50,color="all",time_class="all"):
     # -----------------------------------
     # PROCESS GAMES
     # -----------------------------------
-    username_lower = username.lower()    
+    username_lower = username.lower()  
+    white_games = []
+    black_games = []  
     for game in games:
-    
+        
+
+        
+
+        if game["white"]["username"].lower() == username_lower:
+            white_games.append(game)
+
+        elif game["black"]["username"].lower() == username_lower:
+            black_games.append(game)
+
+        if prepared_games is None:
+            white_tree = build_position_tree(white_games)
+            black_tree = build_position_tree(black_games)
+
         is_white = (
             game["white"]["username"].lower() == username_lower
         )
 # SAN moves are interleaved: white, black, white, black...
 
-        pgn = game["pgn"]
+        if prepared_games is not None:
+            moves = game["_moves"]
+        else:
+            pgn = game["pgn"]
 
-        try:
+            try:
 
-            game_obj = chess.pgn.read_game(
-                io.StringIO(game["pgn"])
-            )
+                game_obj = chess.pgn.read_game(
+                    io.StringIO(game["pgn"])
+                )
+
+                if game_obj is None:
+                    continue
+
+            except:
+                continue
 
             if game_obj is None:
                 continue
 
-        except:
-            continue
+            board = game_obj.board()
 
-        if game_obj is None:
-            continue
+            moves = []
 
-        board = game_obj.board()
-
-        moves = []
-
-        for move in game_obj.mainline_moves():
+            for move in game_obj.mainline_moves():
             
 
-            try:
+                try:
 
-                san = board.san(move)
+                    san = board.san(move)
 
-            except:
-                continue
-            moves.append(san)
-            board.push(move)
+                except:
+                    continue
+                moves.append(san)
+                board.push(move)
         player_moves = moves[::2] if is_white else moves[1::2]
 
        
@@ -242,7 +265,8 @@ def analyze_openings(username,num_games=50,color="all",time_class="all"):
         # OPENING DETECTION
         # -----------------------------------
 
-        opening_data = find_opening(moves, OPENING_BOOK)
+        opening_data = (game["_opening"] if prepared_games is not None
+                        else find_opening(moves, OPENING_BOOK))
 
         if opening_data:
             opening_name = opening_data["name"]
@@ -499,6 +523,10 @@ def analyze_openings(username,num_games=50,color="all",time_class="all"):
     # -----------------------------------
 
     return {
+
+        "white_tree": white_tree,
+        
+        "black_tree": black_tree,
 
         "tree": tree,
 
