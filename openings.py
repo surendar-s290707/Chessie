@@ -1,3 +1,9 @@
+from functools import lru_cache
+import logging
+
+import chess
+from position_tree import canonical_position_key
+
 import csv
 import os
 import re
@@ -14,7 +20,7 @@ def normalize_move(move):
         .replace("#", "")
         .replace("!", "")
         .replace("?", "")
-        .lower()
+
     )
 
 
@@ -24,6 +30,7 @@ def clean_pgn_moves(pgn):
     return " ".join(cleaned.split())
 
 
+@lru_cache(maxsize=1)
 def load_openings():
     # A list preserves separate opening names with identical move sequences.
     opening_book = []
@@ -58,53 +65,70 @@ def load_openings():
     return opening_book
 
 
-def find_opening(moves, opening_book):
-    candidates = []
+class OpeningIndex:
+    """Exact SAN prefixes for book moves and named legal positions for transpositions."""
 
-    for entry in opening_book:
-        opening_list = entry["moves"].split()
-        opening_length = len(opening_list)
+    def __init__(self, book):
+        self.trie = {}
+        self.positions = {}
+        for entry in book:
+            node = self.trie
+            tokens = entry['moves'].split()
+            for token in tokens:
+                node = node.setdefault(normalize_move(token), {})
+            label = dict(name=entry['name'], eco=entry['eco'], matched_ply=len(tokens))
+            if tokens and label not in node.setdefault('_labels', []):
+                node['_labels'].append(label)
+        self._index_positions(self.trie, chess.Board())
 
-        if opening_length == 0:
-            continue
+    def _index_positions(self, node, board):
+        if '_labels' in node:
+            key = canonical_position_key(board)
+            self.positions.setdefault(key, []).extend(node['_labels'])
+        for san in list(node):
+            if san == '_labels':
+                continue
+            try:
+                board.push_san(san)
+            except ValueError:
+                logging.getLogger(__name__).warning('Ignoring invalid book continuation %s at %s', san, board.fen())
+                del node[san]
+                continue
+            self._index_positions(node[san], board)
+            board.pop()
 
-        depth = 0
-        for game_move, opening_move in zip(moves, opening_list):
-            if normalize_move(game_move) == normalize_move(opening_move):
-                depth += 1
-            else:
-                break
+    def match(self, moves, keys):
+        """Last named position reached. An exact played line resolves an ambiguous board."""
+        if not keys or keys[0] != canonical_position_key(chess.Board()):
+            return None
+        node, last = self.trie, None
+        for ply, (san, key) in enumerate(zip(moves, keys[1:]), 1):
+            node = node.get(normalize_move(san), {})
+            candidates = self.positions.get(key)
+            if candidates:
+                exact = node.get('_labels')
+                choices = exact or candidates
+                chosen = min(choices, key=lambda entry: (entry['matched_ply'], entry['name'], entry['eco']))
+                last = dict(name=chosen['name'], eco=chosen['eco'], match_depth=ply, match_percentage=100.,
+                            method='book line' if exact else 'book position',
+                            alternatives=sorted({entry['name'] for entry in candidates} - {chosen['name']}))
+        return last
 
-        if depth == 0:
-            continue
 
-        match_percentage = (depth / opening_length) * 100.0
+@lru_cache(maxsize=1)
+def default_index():
+    return OpeningIndex(load_openings())
 
-        candidates.append({
-            "eco": entry["eco"],
-            "name": entry["name"],
-            "match_depth": depth,
-            "match_percentage": match_percentage
-        })
 
-    if not candidates:
-        return None
+def index_for(book):
+    return default_index() if book is load_openings() else OpeningIndex(book)
 
-    # Prefer deeper prefixes, then a larger fraction of the book line.
-    # Partial matches remain eligible; exact ties retain book order.
-    candidates.sort(
-        key=lambda candidate: (
-            candidate["match_depth"],
-            candidate["match_percentage"]
-        ),
-        reverse=True
-    )
 
-    best_match = candidates[0]
-
-    return {
-        "eco": best_match["eco"],
-        "name": best_match["name"],
-        "match_depth": best_match["match_depth"],
-        "match_percentage": round(best_match["match_percentage"], 1)
-    }
+def find_opening(moves, opening_book, initial_fen=chess.STARTING_FEN):
+    """Compatibility entry point for callers with SAN rather than indexed positions."""
+    board = chess.Board(initial_fen)
+    keys = [canonical_position_key(board)]
+    for san in moves:
+        board.push_san(san)
+        keys.append(canonical_position_key(board))
+    return index_for(opening_book).match(moves, keys)

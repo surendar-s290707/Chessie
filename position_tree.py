@@ -21,12 +21,17 @@ def build_position_index(games):
     The legacy experimental tree below remains available to its existing callers.
     """
     index = {}
-    seen = set()
+    extend_position_index(index, games)
+    return index
+
+
+def extend_position_index(index, games):
+    """Append only new games. Callers serialize publication with the workspace lock."""
     for game in games:
         game_id = game['id']
-        if game_id in seen:
+        first = index.get(game['_position_keys'][0], {})
+        if game_id in first.get('games', {}):
             continue
-        seen.add(game_id)
         for ply, key in enumerate(game['_position_keys']):
             node = index.setdefault(key, {'games': {}, 'moves': {}})
             node['games'].setdefault(game_id, []).append(ply)

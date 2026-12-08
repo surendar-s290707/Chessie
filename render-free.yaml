@@ -1,0 +1,33 @@
+# Create a NEW Free service. Do not replace an existing disk-backed service.
+services:
+  - type: web
+    name: chessie-free
+    runtime: docker
+    plan: free
+    numInstances: 1
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: STOCKFISH_PATH
+        value: /usr/games/stockfish
+      - key: STOCKFISH_HASH_MB
+        value: "16"
+      - key: CHESSIE_DB_PATH
+        value: /var/data/chessie.sqlite3
+      - key: CHESSIE_EPHEMERAL
+        value: "1"
+      - key: CHESSIE_MAX_GAMES
+        value: "200"
+      - key: WORKSPACE_CACHE_SIZE
+        value: "1"
+      - key: LOADING_MAX_ACTIVE
+        value: "1"
+      - key: LOADING_BATCH_SIZE
+        value: "50"
+      - key: CHESSIE_MAX_ARCHIVE_BYTES
+        value: "8388608"
+      - key: WORKSPACE_IDLE_SECONDS
+        value: "86400"
+      - key: WORKSPACE_MAX_SECONDS
+        value: "259200"

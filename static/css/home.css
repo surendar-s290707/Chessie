@@ -53,3 +53,9 @@
     .background-piece.bishop, .background-piece.pawn { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .chess-background::before { animation: none; opacity: .7; } #processing-progress::-webkit-progress-value { transition: none; } }
+
+.home-search { margin-block: .85rem; }
+.home-search summary { cursor: pointer; color: #c5d6b5; }
+.home-search-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .6rem; }
+.home-search-fields .full-width { grid-column: 1/-1; }
+.home-search-fields input, .home-search-fields select { box-sizing: border-box; width: 100%; min-width: 0; }

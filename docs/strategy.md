@@ -1,0 +1,34 @@
+# Strategy and position comparisons
+
+Compare → Position results takes one board from each distinct game in the current workspace selection. For n moves by the analysed player, choose their move number floor(n/2)+1 and inspect the position immediately after it. For example, with four White moves, the third White move is the checkpoint. With Black to move from a custom initial position the first Black move is ply 1. Cached canonical positions supply the board. The replay opens the original game at its exact ply. Games without an account move are excluded. No archive download, PGN reparse or engine search is needed.
+
+This is a cross-section of games at different absolute move numbers. A missing structure at the checkpoint can exist earlier or later. Longer games, shorter games, opening choice and relative playing strength may all affect results. One checkpoint keeps the game as the unit of observation and bounds work on large collections.
+
+## Reading the board
+
+The selector lists 29 terms. Each has its operational definition and a question to explore. Square outlines identify evidence for the selected test. Strategy scans every recorded account move. The miniature shows the first match in the selected game. Use the occurrence selector to open any later match on the main board. Compare retains its one-checkpoint denominator. All rules, labels and questions are in [strategy.py](../strategy.py).
+
+- **Structure** covers facts about pawn files, relative ranks and bishop square colours. A protected passer has friendly pawn support. Connected passers occupy adjacent files at most one rank apart. The pawn-island comparison tests for at least two islands. A majority or minority can occur on either wing, so both can occur on the same board.
+- **Candidate** covers observable cues that warrant calculation. For an outpost candidate, Chessie looks for a pawn-supported minor piece on the far half with no enemy pawn ahead on an adjacent file. It ignores future captures that could change pawn files. For restriction it checks pawn coverage of possible enemy knight destinations. For rook activity it checks the rook's file. For good/bad bishops it checks pawn colours or obstructions on the forward diagonals. These selective tests do not exhaust the strategic terms. Attack and defence use geometric attacks, including pinned pieces.
+- **Study question** covers prophylaxis. The player can replay the board before and after the move to consider an opponent's plan. Chessie assigns no numerical label for intent.
+
+Chess.com's teaching examples inform the classical terminology. Chessie's tests, checkpoint selection and outcome comparisons are application choices. [Pawn types](https://www.chess.com/terms/types-of-pawns) · [Passed pawns](https://www.chess.com/terms/passed-pawn) · [Outposts](https://www.chess.com/terms/outpost-chess).
+
+## Reading Compare
+
+**Position results** counts each game once under present or absent for a user-selected test. The initial term maximises the smaller group's known-result count. Ties favour greater present coverage, then the term ID. Selection never uses the size of a score difference. Unknown outcomes appear separately. The score in each group is (wins + draws/2) / known results. Three wins, one draw and one loss give 70%. Against a comparison group scoring 50%, the observed difference is +20 percentage points. Each replay shows the board where the group assignment was made.
+
+For the within-colour and time-control difference, group by the account's colour and the exact stored time control. Keep groups containing known outcomes on both sides. Compute the score difference per group, then average those differences with weight min(n_present, n_absent). For example, two equally weighted groups with differences +0.50 and −1.00 give −25 percentage points. This is overlap-weighted description of this sample. It does not adjust for opponent rating, opening or when the games occurred. One game in each arm suffices to display a descriptive difference and supplies very little evidence. Use both group sizes and the replay links when interpreting it.
+
+**Two variables** retains the original coefficients and validation. For numeric pairs with at least three complete games, split ordered X at its empirical one-third and two-thirds cut points. Keep equal X together. Show each nonempty range's count and median Y when at least two ranges exist. For an even count, the median is the mean of the central two Ys. A replay links the upper central observed game in that case. The result can reveal curvature, or show how little the typical outcome differs. These summaries have no significance or predictive guarantee.
+
+
+## Game phases and Behaviour
+
+Game phases groups vocabulary by topic. It searches the mainline for each stated condition, so a check, exchange or rook lift can be found wherever it occurred. Opening-book features use exact standard-start SAN prefixes from the bundled database. A local book departure is a novelty candidate only. History features use only the filtered collection. A transposition requires both a different game and a different path. Familiarity and repertoire deviations use strictly earlier dates. The post-loss prompt uses distinct, unambiguous recorded finish times.
+
+Endgame geometry also checks custom starting positions at ply zero. Stalemate, insufficient material and actual promotion have rule-based tests. Lucena and Philidor indicate candidate setups for study. Tablebase indicates material eligibility only. No solved database verdict is requested. Relevant technique references include [rook ending examples](https://lichess.org/study/aCCkW2Pp/JWLIRHSy) and the [python-chess Syzygy documentation](https://python-chess.readthedocs.io/en/stable/syzygy.html).
+
+Behaviour presents opportunities to study actual decisions. A terminal mate-in-one error requires a played mating reply and at least one legal alternative that would avoid every immediate mate. For example 1.f3 e5 2.g4 Qh4# yields a replay before 2.g4. It makes no claim about the eventual result after the alternative. Saved compatible engine flags can supply additional examples. The clock-error cue also requires a known clock below that game's median observed pre-move clock. Missing clocks are excluded. Legal move count measures branching, and elapsed time measures pace. Intent, tilt, confidence and fatigue are not observed.
+
+The read-only GET /insights/concepts uses the same workspace, opening, colour and other filters as Insights. Source-only chapter scans are cached per game. Most requests return at most 32 games before the UI requests the next page. History joins require the full selection. Responses carry replay plies, a first-match position and distinct-game counts. An in-flight scan is discarded when a new tab, term, selection or report replaces it.

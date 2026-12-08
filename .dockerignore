@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.env.*
+__pycache__
+*.py[cod]
+.pytest_cache
+**/.DS_Store
+.DS_Store
+instance
+*.sqlite3*
+tests
+game.pgn

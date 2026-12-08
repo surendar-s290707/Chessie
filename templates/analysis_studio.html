@@ -1,10 +1,7 @@
-<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{{ username }} · Chessie Studio</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/chessboard.css') }}">
+{% extends "base.html" %}
+{% block title %}{{ username }} · Chessie Studio{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/chessboard.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
     <script src="https://code.jquery.com/jquery-3.6.0.min.js" defer></script>
     <script src="{{ url_for('static', filename='js/chessboard.js') }}" defer></script>
@@ -12,33 +9,39 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
     <script src="{{ url_for('static', filename='js/evaluation.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/workspace.js') }}" defer></script>
-</head>
+    <script src="{{ url_for('static', filename='js/database.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/game_review.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/progress.js') }}" defer></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/insights.css') }}">
+    <script src="{{ url_for('static', filename='js/relationships.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/insight_patterns.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/concepts.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/strategy.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/evidence_study.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/insights.js') }}" defer></script>
+{% endblock %}
+{% block body %}
 <body>
 <header class="topbar">
     <a href="/" class="brand">♞ Chessie</a><span class="workspace-label">Analysis Studio</span>
     <button id="show-filters" aria-controls="filters-panel">Filters</button>
+    <button id="show-insights" aria-controls="insights-panel" aria-expanded="false">Insights</button>
+    <button id="show-database" aria-controls="database-panel" aria-expanded="false">Database</button>
     <details id="layout-picker"><summary>Panels</summary><div class="layout-menu"><p class="muted">Choose panels and their placement</p><div id="panel-options"></div><button id="reset-layout" type="button">Reset layout</button></div></details>
     <span class="account">{{ username }}</span><a href="/">Change player</a><button id="share">Copy report link</button>
+    <details id="workspace-progress" class="workspace-progress"><summary><span id="load-stage" role="status">Initialising workspace</span><span id="load-count">0 games</span><progress id="load-progress" max="1" value="0" aria-label="Games loaded"></progress></summary>
+        <div class="progress-details"><p id="load-details"></p><p id="load-error" role="alert"></p><button id="pause-workspace-load" type="button">Pause loading</button><button id="resume-workspace-load" type="button" hidden>Resume loading</button><button id="more-workspace-games" type="button" hidden>Load more games</button></div>
+    </details>
 </header>
+{% if ephemeral %}<p class="hosting-note" title="Render Free loses local data on restart, redeploy or spin-down. Resume works only while this instance's data survives.">Temporary workspace · reload games after a hosting restart</p>{% endif %}
 <div class="workspace">
     <aside id="left-dock" class="panel-dock" aria-label="Left panels">
         <section id="filters-panel" class="workspace-panel" aria-label="Filters" hidden>
             <div class="panel-heading"><h2>Filters</h2><button data-close-panel="filters" aria-label="Hide Filters">×</button></div>
             <p id="filter-summary" class="muted"></p>
             <form id="filters">
-                <label>Game count<input name="num_games" type="number" min="1" max="1000" value="{{ filters.num_games }}" required></label>
-                {% for key,label,options in [('time_class','Time control',['all','bullet','blitz','rapid','daily']),('color','Colour',['all','white','black']),('rated','Rated status',['all','rated','unrated'])] %}
-                <label>{{ label }}<select name="{{ key }}">{% for option in options %}<option value="{{ option }}" {% if filters[key] == option %}selected{% endif %}>{{ option|capitalize }}</option>{% endfor %}</select></label>
-                {% endfor %}
-                <label class="full-width">Verdict<select name="verdict">{% for value,label in verdict_options %}<option value="{{ value }}" {% if filters.verdict == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-                <label class="full-width">Opponent usernames<input name="opponents" value="{{ filters.opponents }}" placeholder="e.g. opponent1, opponent2" list="opponent-options" autocomplete="off"></label>
-                <datalist id="opponent-options"></datalist>
-                <p class="muted full-width">Opponents of {{ username }} · comma-separated exact usernames.</p>
-                <label>ECO from PGN<input name="eco" value="{{ filters.eco }}" placeholder="C50" maxlength="3" list="eco-options"></label><datalist id="eco-options"></datalist>
-                <label>Year<input name="year" value="{{ filters.year }}" placeholder="Any year" inputmode="numeric" maxlength="4" list="year-options"></label><datalist id="year-options"></datalist>
-                <label>Start date<input name="start_date" type="date" value="{{ filters.start_date }}"></label>
-                <label>End date<input name="end_date" type="date" value="{{ filters.end_date }}"></label>
-                <label class="full-width">Date order<select name="sort"><option value="newest" {% if filters.sort == 'newest' %}selected{% endif %}>Newest first</option><option value="oldest" {% if filters.sort == 'oldest' %}selected{% endif %}>Oldest first</option></select></label>
+                <label>Game count<input name="num_games" type="number" min="1" max="{{ limit }}" value="{{ filters.num_games }}" required></label>
+                {% include '_search_filters.html' %}
                 <p class="muted full-width">ECO is taken only from PGN headers. Unknown dates are excluded by date/year filters. Filters search the loaded sample.</p>
                 <button id="clear-filters" type="button" class="full-width">Clear filters</button>
                 <button class="primary full-width" type="submit">Apply filters</button>
@@ -47,7 +50,7 @@
         <section id="openings-panel" class="workspace-panel" aria-label="Opening Analysis">
             <div class="panel-heading"><h2>Opening Analysis</h2><button data-close-panel="openings" aria-label="Hide Opening Analysis">×</button></div>
             <p id="sample-count" class="sample-count"></p>
-            <p class="muted sample-note">{{ fetched }} recent games loaded{% if fetched == limit %} (sample limit){% endif %} · {{ skipped }} unreadable or empty games excluded.</p>
+            <p id="sample-note" class="muted sample-note">{{ fetched }} recent game records retrieved · {{ skipped }} unreadable or empty games excluded.</p>
         <section class="report-section" aria-labelledby="distribution-title">
             <div class="section-heading"><h2 id="distribution-title">Opening Distribution</h2><button id="all-openings" class="text-button">All openings</button></div>
             <p class="legend"><span class="win">● Wins</span><span class="draw">● Draws</span><span class="loss">● Losses</span></p>
@@ -56,12 +59,12 @@
             <p id="chart-message" class="muted"></p>
         </section>
         <section class="report-section" aria-labelledby="breakdown-title"><h2 id="breakdown-title">Opening Breakdown</h2><label class="search-label">Find an opening<input id="opening-search" type="search" placeholder="Opening or variation"></label><div id="openings" class="bounded-list"></div></section>
-        <details><summary>Player statistics</summary><dl id="metrics"></dl><p class="muted">Behavior rates use the existing Chessie heuristics. Opening labels use the existing report classifier, which can return partial matches.</p></details>
+        <details><summary>Sample statistics</summary><dl id="metrics"></dl><p class="muted">Descriptive counts, not a skill rating. Opening labels use the last named book position reached.</p></details>
 
         </section>
     </aside>
     <main class="studio">
-        <div class="studio-heading"><div><span class="muted">Analysis Studio</span><h1 id="context-title">All openings</h1></div><button id="flip">Flip board</button></div>
+        <div class="studio-heading"><div><span class="muted">Analysis Studio</span><h1 id="context-title">All openings</h1><button type="button" id="opening-back" class="text-button" hidden>← Back to openings</button></div><button id="flip">Flip board</button></div>
         <p id="status" role="status" aria-live="polite"></p>
         <section class="board-area" aria-label="Interactive chessboard">
             <div id="players" class="players"><span>Exploring {{ username }}’s games</span></div>
@@ -70,9 +73,19 @@
                 <div id="eval-bar" class="eval-bar unavailable" role="img" aria-label="Engine evaluation unavailable"><div id="eval-white"></div><span id="eval-number">—</span></div>
                 <div id="board"></div>
             </div>
-            <details class="engine-details"><summary>Stockfish evaluation &amp; best line</summary><p id="engine-status" role="status">Waiting for position</p><p id="engine-pv" class="fen"></p><p class="muted">Positive = White advantage. White portion stays at the bottom, independent of board orientation. Evaluation uses the current FEN; repetition history is not supplied.</p><button id="retry-engine" type="button">Retry evaluation</button></details>
+            <form id="fen-form" class="fen-form">
+                <label for="fen-input">FEN</label><input id="fen-input" name="fen" autocomplete="off" spellcheck="false" aria-describedby="fen-error position-origin" placeholder="Paste a six-field FEN" required>
+                <button type="submit">Load</button><button id="restore-position" type="button" hidden>Restore</button>
+                <span id="fen-state" role="status"></span><span id="position-origin" class="muted"></span><span id="fen-error" role="alert"></span>
+            </form>
+            <p id="engine-status" class="engine-status muted" role="status">Waiting for position</p>
+            <details class="engine-details"><summary>Best line</summary><p id="engine-pv" class="fen"></p><p class="muted">White perspective · quick evaluation · no repetition history from FEN.</p><button id="retry-engine" type="button">Retry evaluation</button></details>
             <div class="board-controls"><button id="start" aria-label="First position">|‹</button><button id="previous" aria-label="Previous move">‹</button><span id="ply-label">Starting position</span><button id="next" aria-label="Next move">›</button><button id="end" aria-label="Last position">›|</button><button id="reset">Reset</button></div>
             <div id="line" class="move-line" aria-label="Move history"></div>
+            <div id="review-quality" hidden><span id="quality-status" role="status"></span>
+                <button type="button" id="quality-control"></button>
+                <p id="quality-detail" class="muted"></p><button type="button" id="personal-departure" hidden></button>
+            </div>
             <p class="keyboard-hint muted">← / → previous / next · Home / End first / last</p>
         </section>
         <section id="history-panel" class="workspace-panel history-panel" aria-label="Game History">
@@ -84,10 +97,21 @@
         </section>
     </main>
     <aside id="right-dock" class="panel-dock" aria-label="Right panels">
+        <section id="database-panel" class="workspace-panel" aria-label="Game database" hidden>
+            <div class="panel-heading"><h2>Game database</h2><button data-close-panel="database" aria-label="Hide Game database">×</button></div>
+            <form id="database-form"><label>Search these games<input id="database-question" maxlength="300" required placeholder="Rapid losses as Black"></label>
+                {% if local_model %}<label>Interpreter<select id="database-mode"><option value="builtin">Built-in search</option><option value="local">Local AI · Ollama</option></select></label>{% endif %}
+                <button type="submit">Search</button>
+            </form>
+            <div id="database-examples"><button type="button" data-question="here">This position</button><button type="button" data-question="similar">Like this game</button><button type="button" data-question="my blunders">My blunders</button></div>
+            <details><summary>Search examples</summary><p>Combine colour, time class, result, opponent, year, ECO or a move label. Try <em>rapid wins against Bob</em>, <em>opening "Sicilian"</em> or <em>after e4 e5 Nf3</em>.</p></details>
+            <p id="database-status" role="status"></p><div id="database-results"></div>
+        </section>
+        {% include '_insights.html' %}
         <section id="tree-panel" class="workspace-panel" aria-label="Move Explorer">
             <div class="panel-heading"><h2>Move Explorer</h2><button data-close-panel="tree" aria-label="Hide Move Explorer">×</button></div>
             <label>Analysed player’s perspective<select id="tree-perspective"><option value="all">All games</option><option value="white">White perspective</option><option value="black">Black perspective</option></select></label>
-            <p class="muted">Filters games by {{ username }}’s colour across the workspace. Results are always from their perspective.</p><div id="continuations"></div>
+            <p class="muted" title="Filters the shared collection by the analysed player's colour, not the side to move.">Results for {{ username }}</p><div id="continuations"></div>
             <details><summary>Paths to this position <span id="path-count" class="muted"></span></summary><p class="muted">Switch replay paths while staying at this shared position.</p><div id="paths"></div></details>
         </section>
         <section id="inspector-panel" class="workspace-panel" aria-label="Position Inspector" hidden>
@@ -99,6 +123,6 @@
     </aside>
 </div>
 <dialog id="promotion"><form method="dialog"><h2>Promote pawn</h2><button value="q">Queen</button><button value="r">Rook</button><button value="b">Bishop</button><button value="n">Knight</button><button value="cancel">Cancel</button></form></dialog>
-<script id="workspace-config" type="application/json">{{ {'token':token,'username':username,'filters':filters}|tojson }}</script>
+<script id="workspace-config" type="application/json">{{ {'token':token,'username':username,'filters':filters,'concepts':concept_catalog|default({})}|tojson }}</script>
 </body>
-</html>
+{% endblock %}

@@ -22,7 +22,7 @@ function showLoading() {
     homeNode('loading-screen').hidden = false;
     homeNode('analyse-button').disabled = true;
     homeNode('resume-loading').hidden = true;
-    homeNode('cancel-loading').hidden = false;
+    homeNode('cancel-loading').hidden = !loadingJob;
     homeNode('cancel-loading').disabled = false;
     homeNode('loading-screen').scrollIntoView({block: 'center'});
 }
@@ -83,7 +83,9 @@ homeNode('analyse-form').addEventListener('submit', async event => {
     try {
         const data = await loadingRequest('/load', {method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(Object.fromEntries(new FormData(event.target)))});
-        loadingJob = data.job; rememberJob(); pollLoading();
+        // The workspace now exists before its first batch; progress continues there.
+        if (data.url) { finishLoading(); window.location.assign(data.url); }
+        else { loadingJob = data.job; rememberJob(); showLoading(); pollLoading(); }
     } catch (error) {
         homeNode('loading-stage').textContent = error.name === 'AbortError' ? 'Connection timed out. Please try again.' : error.message;
         finishLoading();

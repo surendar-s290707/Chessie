@@ -1,25 +1,27 @@
-<!doctype html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Chessie</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/home.css') }}">
     <script src="{{ url_for('static', filename='js/home.js') }}" defer></script>
-</head>
+{% endblock %}
+{% block body %}
 <body class="chessie-home">
     <div class="chess-background" aria-hidden="true"><div class="background-board"></div><span class="background-piece knight">♞</span><span class="background-piece king">♚</span><span class="background-piece bishop">♝</span><span class="background-piece pawn">♟</span></div>
     <main class="home-box">
-        <header class="home-heading"><h1>♟ Chessie</h1><p>Behavior-Based Chess Analyzer</p></header>
+        <header class="home-heading"><h1>♟ Chessie</h1><p>Openings · Positions · Your games</p></header>
         <form id="analyse-form" action="/analyze">
             <label for="username">Chess.com username</label>
             <input id="username" name="username" value="{{ username|default('') }}" required maxlength="50" pattern="[A-Za-z0-9_-]{1,50}" placeholder="Your username" autocomplete="username" spellcheck="false">
-            <div class="home-actions"><label for="home-game-count">Game limit<select id="home-game-count" name="num_games"><option value="100">100 games</option><option value="500">500 games</option><option value="1000">1,000 games</option></select></label><button id="analyse-button" type="submit">Analyse</button></div>
+            <div class="home-actions"><label for="home-game-count">Game limit<select id="home-game-count" name="num_games">{% for count in game_limits %}<option value="{{ count }}">{{ count }} games</option>{% endfor %}</select></label><button id="analyse-button" type="submit">Analyse</button></div>
+            <details class="home-search"><summary>Advanced search</summary>
+                <p class="home-note">Search the archives until the game limit is filled with matches, or the archives run out.</p>
+                <div class="home-search-fields">{% with filters=request.args %}{% include '_search_filters.html' %}{% endwith %}</div>
+            </details>
             <p class="home-note">Public standard-chess games · No password needed</p>
+            {% if ephemeral %}<p class="home-note">Temporary workspaces · hosting restarts clear loaded games</p>{% endif %}
         </form>
         <p id="home-error" class="error" role="alert">{{ error|default('') }}</p>
         {% include '_loading.html' %}
     </main>
 </body>
-</html>
+{% endblock %}

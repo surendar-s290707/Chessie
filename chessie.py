@@ -266,7 +266,7 @@ def analyze_openings(username,num_games=100,color="all",time_class="all", prepar
         # -----------------------------------
 
         opening_data = (game["_opening"] if prepared_games is not None
-                        else find_opening(moves, OPENING_BOOK))
+                        else find_opening(moves, OPENING_BOOK, game_obj.board().fen()))
 
         if opening_data:
             opening_name = opening_data["name"]

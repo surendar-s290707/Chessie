@@ -1,0 +1,12 @@
+                {% for key,label,options in [('time_class','Time control',['all','bullet','blitz','rapid','daily']),('color','Colour',['all','white','black']),('rated','Rated status',['all','rated','unrated'])] %}
+                <label>{{ label }}<select name="{{ key }}">{% for option in options %}<option value="{{ option }}" {% if filters[key] == option %}selected{% endif %}>{{ option|capitalize }}</option>{% endfor %}</select></label>
+                {% endfor %}
+                <label class="full-width">Verdict<select name="verdict">{% for value,label in verdict_options %}<option value="{{ value }}" {% if filters.verdict == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+                <label class="full-width">Opponent usernames<input name="opponents" value="{{ filters.opponents }}" placeholder="e.g. opponent1, opponent2" list="opponent-options" autocomplete="off"></label>
+                <datalist id="opponent-options"></datalist>
+                <p class="muted full-width">Comma-separated exact opponent usernames.</p>
+                <label>ECO from PGN<input name="eco" value="{{ filters.eco }}" placeholder="C50" maxlength="3" list="eco-options"></label><datalist id="eco-options"></datalist>
+                <label>Year<input name="year" value="{{ filters.year }}" placeholder="Any year" inputmode="numeric" maxlength="4" list="year-options"></label><datalist id="year-options"></datalist>
+                <label>Start date<input name="start_date" type="date" value="{{ filters.start_date }}"></label>
+                <label>End date<input name="end_date" type="date" value="{{ filters.end_date }}"></label>
+                <label class="full-width">Date order<select name="sort"><option value="newest" {% if filters.sort == 'newest' %}selected{% endif %}>Newest first</option><option value="oldest" {% if filters.sort == 'oldest' %}selected{% endif %}>Oldest first</option></select></label>

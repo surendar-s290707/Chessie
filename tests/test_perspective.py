@@ -1,4 +1,5 @@
 import unittest
+from support import DatabaseTestCase
 from unittest.mock import patch
 
 import workspace
@@ -7,7 +8,7 @@ from test_workspace import record
 from test_position_index import PATH_A, PATH_B, board_after
 
 
-class PerspectiveTests(unittest.TestCase):
+class PerspectiveTests(DatabaseTestCase):
     def test_player_color_controls_every_path_and_history_without_reparsing(self):
         raw = []
         for color in ('white', 'black'):

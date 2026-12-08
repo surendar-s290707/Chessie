@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: chessie
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    autoDeployTrigger: "off"
+    healthCheckPath: /healthz
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: STOCKFISH_PATH
+        value: /usr/games/stockfish
+      - key: CHESSIE_DB_PATH
+        value: /var/data/chessie.sqlite3
+      - key: WORKSPACE_IDLE_SECONDS
+        value: "86400"
+      - key: WORKSPACE_MAX_SECONDS
+        value: "259200"
+      - key: LOADING_BATCH_SIZE
+        value: "50"
+      - key: WORKSPACE_CACHE_SIZE
+        value: "2"
+    disk:
+      name: chessie-data
+      mountPath: /var/data
+      sizeGB: 1

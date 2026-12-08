@@ -1,4 +1,5 @@
 import unittest
+from support import DatabaseTestCase
 from unittest.mock import patch
 
 import chess
@@ -19,8 +20,9 @@ def dated_game(ident, day, opponent='Bob', eco='', color='white'):
     return game
 
 
-class MilestoneTests(unittest.TestCase):
+class MilestoneTests(DatabaseTestCase):
     def setUp(self):
+        super().setUp()
         workspace.WORKSPACES.clear()
         self.raw = [dated_game('a', '2026.10.01', 'Bob', 'C50'),
                     dated_game('b', '2025.06.20', 'Carol', 'B90', color='black'),

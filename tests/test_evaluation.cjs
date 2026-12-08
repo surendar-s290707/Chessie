@@ -8,8 +8,13 @@ function node(id) {
 }
 node('workspace-config').textContent = '{"token":"test"}';
 const pending = [];
-const context = vm.createContext({document: {getElementById: node}, fetch: (url, options) =>
-    new Promise(resolve => pending.push({fen: JSON.parse(options.body).fen, resolve}))});
+const timers = new Map(); let timerId = 0;
+const context = vm.createContext({AbortController,
+    setTimeout(fn){timers.set(++timerId,fn);return timerId;},clearTimeout(id){timers.delete(id);},
+    document: {getElementById: node}, fetch: (url, options) => new Promise((resolve,reject) => {
+        pending.push({fen: JSON.parse(options.body).fen, resolve});
+        options.signal.addEventListener('abort',()=>{const error=new Error('timeout');error.name='AbortError';reject(error);});
+    })});
 vm.runInContext(fs.readFileSync('static/js/evaluation.js','utf8'), context);
 const run = code => vm.runInContext(code, context);
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -28,5 +33,11 @@ const answer = (cp, mate = null, mate_winner = null) => ({ok:true, json:async()=
     assert.equal(node('eval-number').textContent,'−M3'); assert.equal(node('eval-white').style.height,'0%');
     run("updateEvaluation('error')"); pending[3].resolve({ok:false,json:async()=>({error:'Unavailable'})}); await tick();
     assert.equal(node('eval-number').textContent,'—'); assert.equal(node('engine-status').textContent,'Unavailable');
-    console.log('PASS evaluation coalescing, stale responses, cache, signed scores, mate and unavailable state');
+    run("updateEvaluation('stalled')");
+    [...timers.values()][0](); await tick();
+    assert.match(node('engine-status').textContent,/timed out/);
+    assert.equal(run('evaluationRunning'),false);
+    run("updateEvaluation('fresh')");pending[5].resolve(answer(null,0,'white'));await tick();
+    assert.equal(node('eval-number').textContent,'+M0');
+    console.log('PASS evaluation coalescing, stale responses, cache, signed mate scores, timeout recovery and unavailable state');
 })().catch(error=>{console.error(error);process.exitCode=1;});

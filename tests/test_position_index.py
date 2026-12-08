@@ -1,5 +1,6 @@
 """Position identity and Studio integration regressions, using legal small games."""
 import unittest
+from support import DatabaseTestCase
 from unittest.mock import patch
 
 import chess
@@ -19,8 +20,9 @@ def board_after(moves):
     return board
 
 
-class PositionIndexTests(unittest.TestCase):
+class PositionIndexTests(DatabaseTestCase):
     def setUp(self):
+        super().setUp()
         self.raw = [record(' '.join(PATH_A + ['Bb5', 'Bb4']) + ' 1-0', 'a'),
                     record(' '.join(PATH_B + ['Bb5', 'Bc5']) + ' 1-0', 'b', color='black')]
         self.games, skipped = workspace.prepare_games(self.raw, 'Alice')
@@ -34,8 +36,8 @@ class PositionIndexTests(unittest.TestCase):
         key = canonical_position_key(first)
         self.assertEqual(key, canonical_position_key(second))
         node = self.index[key]
-        self.assertEqual(set(node['games']), {'0', '1'})
-        self.assertEqual(node['moves']['Bb5'], {'0', '1'})
+        self.assertEqual(set(node['games']), {g['id'] for g in self.games})
+        self.assertEqual(node['moves']['Bb5'], {g['id'] for g in self.games})
         result = workspace.position_history(self.games, second, self.index)
         self.assertEqual({tuple(path['moves']) for path in result['paths']}, {tuple(PATH_A), tuple(PATH_B)})
         self.assertEqual(result['results'], {'won': 1, 'lost': 1})
@@ -128,7 +130,7 @@ class PositionIndexTests(unittest.TestCase):
             self.assertEqual(client.get('/workspace-data', query_string=dict(workspace=token, verdict='won')).json['games_analyzed'], 1)
 
 
-class VerdictTests(unittest.TestCase):
+class VerdictTests(DatabaseTestCase):
     def test_all_verdict_options_for_both_player_colors(self):
         for color in ['white', 'black']:
             raw = []

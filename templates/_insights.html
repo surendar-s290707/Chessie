@@ -1,0 +1,41 @@
+<section id="insights-panel" class="workspace-panel" aria-label="Personal Insights" hidden>
+    <div class="panel-heading"><h2>Personal Insights</h2><button data-close-panel="insights" aria-label="Hide Personal Insights">×</button></div>
+    <p class="insight-intro">Your habits. Their context. One thing to try.</p>
+    <p id="insight-selection" class="insight-context-note"></p>
+    <nav class="insight-tabs" aria-label="Insight questions">
+        <button type="button" data-insight-view="patterns" aria-pressed="true">Patterns</button>
+        <button type="button" data-insight-view="study" aria-pressed="false">Study lab</button>
+        <button type="button" data-insight-view="pieces" aria-pressed="false">Pieces</button>
+        <button type="button" data-insight-view="positions" aria-pressed="false">Positions</button>
+        <button type="button" data-insight-view="strategy" aria-pressed="false">Strategy</button>
+        <button type="button" data-insight-view="phases" aria-pressed="false">Game phases</button>
+        <button type="button" data-insight-view="behaviour" aria-pressed="false">Behaviour</button>
+        <button type="button" data-insight-view="relationship" aria-pressed="false">Compare</button>
+        <button type="button" data-insight-view="practice" aria-pressed="false">Try next</button>
+    </nav>
+    <p id="insight-status" role="status" aria-live="polite"></p>
+    <button id="retry-insights" type="button" hidden>Retry</button>
+    <div id="insight-content"></div>
+    <div id="engine-insight-actions" class="insight-actions">
+        <select id="insight-review-mode" aria-label="Stockfish review scope">
+            <option value="sample">Sample decisions across games</option>
+            <option value="full">Review full selected games</option>
+        </select>
+        <button id="analyse-insights" type="button">Scan decisions</button>
+        <button id="pause-insights" type="button" hidden>Pause</button>
+
+        <progress id="insight-progress" hidden aria-label="Current game review progress"></progress>
+    </div>
+    <p id="insight-coverage" class="muted"></p>
+    <details id="engine-insight-evidence" class="insight-evidence"><summary>Evidence &amp; limits</summary>
+        <p id="insight-evidence-data"></p>
+        <p>Piece activity is not move quality. Compare uses one point per game: Pearson for linear association, Spearman for ranked association. Numeric pairs can show a descriptive least-squares line. No significance, prediction or causal claim is made.</p>
+        <p>All panels use the shared Filters. Mixed colours and time controls are pooled, not adjusted for opponent strength or position difficulty. Missing values are excluded, never replaced with zero.</p>
+        <p>Position familiarity uses only earlier dates in the selected games. Exact transpositions match; visually similar positions do not. First-visit continuation results are descriptive, not move recommendations.</p>
+        <p>Quicker/slower and less/more clock are relative to each game’s medians. The chart compares both paces in the same games, weighted equally. These are associations, not causes.</p>
+        <p>Clock deductions include increments. Missing clocks, first observations and unsupported controls are excluded. Lag compensation means these are not exact thinking times.</p>
+        <p>Review labels follow a <a href="https://lichess.org/page/accuracy" target="_blank" rel="noopener noreferrer">Lichess-style convention</a> using quick Stockfish searches. They are provisional, not Chess.com accuracy scores. Mate events and forced moves are separate.</p>
+        <p>A <a href="https://doi.org/10.1073/pnas.2531472123" target="_blank" rel="noopener noreferrer">study of chess decision time</a> motivates checking context; it does not prove changing your pace will improve your results. Position difficulty and opponent strength still matter.</p>
+        <button id="restart-insight-review" type="button" hidden>Restart interrupted game review</button>
+    </details>
+</section>

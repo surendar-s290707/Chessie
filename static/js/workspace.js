@@ -2,29 +2,47 @@
 const config = JSON.parse(document.getElementById('workspace-config').textContent);
 const $id = id => document.getElementById(id);
 let filters = {...config.filters}, opening = '', openingScope = 'exact';
+let openingTrail = [];
 let appliedFilters = {...config.filters};
 let initialFen = null, line = [], cursor = 0;
 let positionRequest = 0, collectionRequest = 0, collectionPending = false;
+let collectionRevision = -1;
+let selectionVersion = 0;
 let game, board, openingChart, report, positionData;
 let dropPending = false, pendingPromotion = null, positionController = null;
 let reviewedGame = null, explorerSnapshot = null, reviewRequest = 0;
+let manualSnapshot = null, fenRequest = 0;
 const defaultLayout = {
     filters: {visible: false, side: 'left'}, openings: {visible: true, side: 'left'},
     tree: {visible: true, side: 'right'}, inspector: {visible: false, side: 'right'},
-    history: {visible: true, side: 'bottom'}
+    database: {visible: false, side: 'right'}, history: {visible: true, side: 'bottom'}, insights: {visible: false, side: 'right'}
 };
-const panelNames = {filters: 'Filters', openings: 'Opening Analysis', tree: 'Move Explorer', inspector: 'Position Inspector', history: 'Game History'};
+const panelNames = {database: 'Game database', filters: 'Filters', openings: 'Opening Analysis', tree: 'Move Explorer', inspector: 'Position Inspector', history: 'Game History', insights: 'Personal Insights'};
 let layout = JSON.parse(JSON.stringify(defaultLayout));
 
 function status(message) { $id('status').textContent = message; }
 function params(extra = {}) {
     return {workspace: config.token, ...filters, opening, opening_scope: openingScope, ...extra};
 }
-async function api(url, options) {
-    const response = await fetch(url, options);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Request failed. Please try again.');
-    return data;
+async function api(url, options = {}, timeoutMs = 15000) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (options.signal?.aborted) abort();
+    options.signal?.addEventListener('abort', abort, {once: true});
+    const timeout = setTimeout(abort, timeoutMs);
+    try {
+        const response = await fetch(url, {...options, signal: controller.signal});
+        const data = await response.json();
+        if (!response.ok) {
+            const error = new Error(data.error || 'Request failed. Please try again.');
+            error.code = data.code;
+            throw error;
+        }
+        return data;
+    } finally {
+        clearTimeout(timeout);
+        options.signal?.removeEventListener('abort', abort);
+    }
 }
 function element(tag, text = '', className = '') {
     const node = document.createElement(tag);
@@ -49,9 +67,12 @@ function applyLayout() {
         $id(side + '-dock').hidden = !occupied;
         document.querySelector('.workspace').classList.toggle('no-' + side, !occupied);
     }
+    $id('show-database').setAttribute('aria-expanded', String(layout.database.visible));
+    if (typeof syncDatabase === 'function') syncDatabase();
     $id('show-filters').setAttribute('aria-expanded', String(layout.filters.visible));
     try { sessionStorage.setItem('chessie-layout-' + config.token, JSON.stringify(layout)); } catch (error) { /* Layout still works without storage. */ }
     if (openingChart) openingChart.resize();
+    if (typeof refreshInsights === 'function') refreshInsights();
 }
 function renderPanelOptions() {
     $id('panel-options').replaceChildren();
@@ -220,7 +241,8 @@ function renderReport(data) {
         row.append(details);
         $id('openings').append(row);
     }
-    for (const [key, label] of [['early_queen_rate', 'Early queen rate'], ['development_delay_rate', 'Development delay rate'], ['castling_delay_rate', 'Castling delay rate'], ['early_loss_rate', 'Early loss rate'], ['avg_game_length', 'Average game length (plies)']]) {
+    // Unsupported early-move heuristics remain in the legacy API, not the report.
+    for (const [key, label] of [['avg_game_length', 'Average game length (plies)']]) {
         $id('metrics').append(element('dt', label), element('dd', data[key] ?? '—'));
     }
     if (!entries.length) $id('openings').textContent = 'No games match these filters.';
@@ -231,21 +253,30 @@ function filterOpeningList() {
     document.querySelectorAll('.opening-row').forEach(row => { row.hidden = !row.dataset.search.includes(query); });
 }
 function updateOpeningSelection() {
+    $id('opening-back').hidden = !opening;
+    $id('opening-back').textContent = '← Back to ' + (openingTrail.at(-1)?.name || 'all openings');
     $id('context-title').textContent = opening || 'All openings';
     document.querySelectorAll('.opening-button').forEach(node => {
         node.setAttribute('aria-pressed', String(node.dataset.opening === opening && node.dataset.scope === openingScope));
     });
     $id('all-openings').setAttribute('aria-pressed', String(!opening));
 }
-async function loadSummary() {
+async function loadSummary(background = false) {
     const request = ++collectionRequest;
-    collectionPending = true;
+    if (typeof syncDatabase === 'function') syncDatabase();
+    if (!background) {
+        collectionPending = true; selectionVersion++;
+        if (typeof refreshInsights === 'function') refreshInsights();
+    }
     positionRequest++;
-    status('Loading opening statistics…');
+    if (!background) status('Loading opening statistics…');
     try {
-        const data = await api('/workspace-data?' + new URLSearchParams(params()));
+        const data = await api('/workspace-data?' + new URLSearchParams(params(background ? {preserve_opening: '1'} : {})));
         if (request !== collectionRequest) return;
+        if (data.revision < collectionRevision) return;
+        collectionRevision = data.revision;
         report = data;
+        if (typeof syncDatabase === 'function') syncDatabase();
         appliedFilters = {...filters};
         let notice = '';
         if (opening && data.opening !== opening) {
@@ -253,32 +284,44 @@ async function loadSummary() {
             notice = 'The selected opening has no games under these filters. Showing all openings.';
         }
         // A reviewed game that leaves the selection must not remain an active review.
-        if (reviewedGame && !data.games.some(record => record.id === reviewedGame.id)) returnToExplorer(false);
+        if (!background && reviewedGame && !data.games.some(record => record.id === reviewedGame.id)) returnToExplorer(false);
         renderReport(data);
+        $id('sample-note').textContent = `${data.fetched} game records retrieved · ${data.skipped} unreadable or empty games excluded. Filters search the loaded collection.`;
         updateOpeningSelection();
         filterCaption();
         collectionPending = false;
-        status(notice);
+        if (!background) status(notice);
+        if (typeof refreshInsights === 'function') refreshInsights();
+        rememberWorkspace();
         await updatePosition();
     } catch (error) {
         if (request === collectionRequest) {
             collectionPending = false;
+            if (background) { status('Could not refresh the collection. Loaded games remain available.'); return; }
             filters = {...appliedFilters};
             filterCaption();
             opening = report?.opening || '';
             updateOpeningSelection();
             history.replaceState(null, '', '/studio?' + new URLSearchParams(params()));
             status('Selection not applied. ' + error.message);
+            if (typeof refreshInsights === 'function') refreshInsights();
         }
     }
 }
-function chooseOpening(name, scope = 'exact') {
+function chooseOpening(name, scope = 'exact', remember = true) {
     if (busyMove()) return;
+    if (remember && name && (opening !== name || scope !== openingScope)) openingTrail.push({name: opening, scope: openingScope});
+    if (!name) openingTrail = [];
     opening = name;
     openingScope = scope;
     updateOpeningSelection();
     reviewRequest++;
     loadSummary();
+}
+function goBackOpening() {
+    if (busyMove()) return;
+    const previous = openingTrail.pop();
+    chooseOpening(previous?.name || '', previous?.scope || 'exact', false);
 }
 function setPerspective(color) {
     if (busyMove() || collectionPending) { $id('tree-perspective').value = filters.color; return; }
@@ -293,22 +336,62 @@ function highlightBoard() {
     const last = game.history({verbose: true}).at(-1);
     if (last) for (const square of [last.from, last.to]) document.querySelector(`#board [data-square="${square}"]`)?.classList.add('last-move');
 }
-function renderBoard(draw = true, refresh = true) {
-    if (draw) board.position(game.fen(), false);
-    $id('fen').textContent = game.fen();
-    $id('ply-label').textContent = cursor ? `Ply ${cursor} / ${line.length}` : 'Starting position';
-    $id('previous').disabled = $id('start').disabled = cursor === 0;
-    $id('next').disabled = $id('end').disabled = cursor === line.length;
+function renderMoveLine() {
     $id('line').replaceChildren();
+    let recorded = Boolean(reviewedGame?.originalMoves);
     for (let i = 0; i < line.length; i++) {
         const move = button(line[i], () => navigate(i + 1), i + 1 === cursor ? 'current-move' : '');
-        move.setAttribute('aria-label', `Ply ${i + 1}: ${line[i]}`);
+        recorded = recorded && line[i] === reviewedGame.originalMoves[i];
+        if (recorded && typeof decorateReviewMove === 'function') decorateReviewMove(move, reviewedGame.quality?.moves[i + 1]);
+        move.setAttribute('aria-label', `Ply ${i + 1}: ${move.textContent}`);
         move.setAttribute('aria-current', String(i + 1 === cursor));
         $id('line').append(move);
     }
+    if (typeof renderReviewQuality === 'function') renderReviewQuality();
+}
+function renderBoard(draw = true, refresh = true) {
+    if (draw) board.position(game.fen(), false);
+    $id('fen').textContent = game.fen();
+    if (document.activeElement !== $id('fen-input')) $id('fen-input').value = game.fen();
+    $id('restore-position').hidden = !manualSnapshot;
+    $id('position-origin').textContent = manualSnapshot ? 'Manual FEN · no preceding move history' : '';
+    $id('ply-label').textContent = cursor ? `Ply ${cursor} / ${line.length}` : 'Starting position';
+    $id('previous').disabled = $id('start').disabled = cursor === 0;
+    $id('next').disabled = $id('end').disabled = cursor === line.length;
+    renderMoveLine();
+    if (typeof syncDatabase === 'function') syncDatabase();
     highlightBoard();
     if (typeof updateEvaluation === 'function') updateEvaluation(game.fen());
     if (refresh) updatePosition();
+    rememberWorkspace();
+}
+
+function rememberWorkspace() {
+    if (!board || !game) return;
+    try {
+        sessionStorage.setItem('chessie-position-' + config.token, JSON.stringify({
+            initialFen, line, cursor, orientation: board.orientation(), reviewedGame, explorerSnapshot, manualSnapshot,
+            filters, opening, openingScope, openingTrail
+        }));
+    } catch (error) { /* The URL and server workspace still work without browser storage. */ }
+}
+
+function restoreWorkspace() {
+    try {
+        const saved = JSON.parse(sessionStorage.getItem('chessie-position-' + config.token));
+        if (!saved || !Array.isArray(saved.line) || saved.line.length > 10000 || !Number.isInteger(saved.cursor) || saved.cursor < 0 || saved.cursor > saved.line.length) return;
+        const restored = saved.initialFen ? new Chess(saved.initialFen) : new Chess();
+        for (const move of saved.line.slice(0, saved.cursor)) if (!restored.move(move)) return;
+        // An explicitly changed filter URL takes priority over the previous tab state.
+        if (!saved.filters || Object.keys(config.filters).some(key => String(saved.filters[key]) !== String(config.filters[key]))) return;
+        initialFen = saved.initialFen; line = saved.line; cursor = saved.cursor; game = restored;
+        reviewedGame = saved.reviewedGame; explorerSnapshot = saved.explorerSnapshot;
+        manualSnapshot = saved.manualSnapshot || null;
+        openingTrail = Array.isArray(saved.openingTrail) ? saved.openingTrail : [];
+        opening = saved.opening || ''; openingScope = saved.openingScope || 'exact';
+        board.orientation(saved.orientation === 'black' ? 'black' : 'white');
+        renderPlayers();
+    } catch (error) { /* A damaged saved state falls back to the starting position. */ }
 }
 function busyMove() { return dropPending || pendingPromotion !== null; }
 function navigate(ply) {
@@ -323,6 +406,7 @@ function navigate(ply) {
 }
 function resetBoard() {
     if (busyMove()) return;
+    manualSnapshot = null; fenRequest++; $id('fen-error').textContent = '';
     reviewedGame = null; explorerSnapshot = null; initialFen = null; line = []; cursor = 0;
     game = new Chess(); reviewRequest++; renderPlayers(); renderBoard();
 }
@@ -366,6 +450,7 @@ function handleSnapbackEnd() {
 function renderPlayers() {
     $id('players').replaceChildren();
     $id('return-explorer').hidden = !reviewedGame;
+    if (manualSnapshot) { $id('players').append(element('span', 'Manual position')); return; }
     if (!reviewedGame) { $id('players').append(element('span', `Exploring ${config.username}’s games`)); return; }
     for (const color of ['white', 'black']) {
         const player = reviewedGame.players[color];
@@ -373,16 +458,20 @@ function renderPlayers() {
         $id('players').append(element('span', label, color === reviewedGame.color ? 'analysed-player' : ''));
     }
 }
-async function review(id) {
+async function review(id, selectedPly = 0) {
     if (busyMove() || collectionPending) return;
-    const request = ++reviewRequest, version = collectionRequest;
+    const request = ++reviewRequest, version = selectionVersion;
     try {
         const record = await api('/game?' + new URLSearchParams(params({id})));
-        if (request !== reviewRequest || version !== collectionRequest || busyMove()) return;
-        if (!reviewedGame) explorerSnapshot = {initialFen, line: [...line], cursor, orientation: board.orientation()};
-        reviewedGame = record.game; initialFen = record.initial_fen; line = record.moves; cursor = 0;
+        if (request !== reviewRequest || version !== selectionVersion || busyMove()) return;
+        if (!reviewedGame) explorerSnapshot = {initialFen, line: [...line], cursor, orientation: board.orientation(), manualSnapshot};
+        manualSnapshot = null; fenRequest++;
+        reviewedGame = {...record.game, quality: record.quality, departure: record.departure, originalMoves: record.moves}; initialFen = record.initial_fen; line = record.moves; cursor = 0;
         game = new Chess(initialFen); board.orientation(reviewedGame.color);
+        cursor = Number.isInteger(selectedPly) ? Math.max(0, Math.min(selectedPly, line.length)) : 0;
+        for (const move of line.slice(0, cursor)) game.move(move);
         renderPlayers(); renderBoard();
+        if (record.quality && typeof startMoveReview === 'function') startMoveReview();
         document.querySelector('.board-area').scrollIntoView({block: 'start'});
     } catch (error) { if (request === reviewRequest) status(error.message); }
 }
@@ -393,17 +482,59 @@ function returnToExplorer(refresh = true) {
         game = initialFen ? new Chess(initialFen) : new Chess();
         for (const move of line.slice(0, cursor)) game.move(move);
         board.orientation(explorerSnapshot.orientation);
+        manualSnapshot = explorerSnapshot.manualSnapshot || null;
     }
     reviewedGame = null; explorerSnapshot = null; reviewRequest++; renderPlayers();
     renderBoard(true, refresh);
 }
 function usePath(path) {
     if (busyMove() || collectionPending) return;
+    manualSnapshot = null; fenRequest++;
     // A shared path can belong to several games; it is no longer one review.
     reviewedGame = null; explorerSnapshot = null; renderPlayers();
     initialFen = path.initial_fen; line = [...path.moves]; cursor = -1;
     navigate(line.length);
 }
+async function submitFen(event) {
+    event.preventDefault();
+    if (busyMove()) return;
+    const request = ++fenRequest, revision = reviewRequest;
+    $id('fen-error').textContent = '';
+    $id('fen-state').textContent = 'Validating…';
+    try {
+        const result = await api('/validate-fen', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({workspace: config.token, fen: $id('fen-input').value.trim()})});
+        if (request !== fenRequest || revision !== reviewRequest || busyMove()) return;
+        const position = new Chess();
+        if (!position.load(result.fen)) throw new Error('This position cannot be loaded by the board.');
+        if (position.fen() !== result.fen) throw new Error('The board cannot preserve this FEN exactly. Check its move counters.');
+        if (!manualSnapshot) manualSnapshot = {initialFen, line: [...line], cursor,
+            orientation: board.orientation(), reviewedGame, explorerSnapshot};
+        initialFen = result.fen; game = position; line = []; cursor = 0;
+        reviewedGame = null; explorerSnapshot = null; reviewRequest++;
+        renderPlayers(); renderBoard();
+    } catch (error) {
+        if (request === fenRequest && revision === reviewRequest) $id('fen-error').textContent = error.message;
+    } finally {
+        if (request === fenRequest) $id('fen-state').textContent = '';
+    }
+}
+
+function restoreOriginalPosition() {
+    if (!manualSnapshot || busyMove()) return;
+    const saved = manualSnapshot;
+    const restored = saved.initialFen ? new Chess(saved.initialFen) : new Chess();
+    for (const move of saved.line.slice(0, saved.cursor)) {
+        if (!restored.move(move)) { $id('fen-error').textContent = 'Saved position could not be restored.'; return; }
+    }
+    game = restored; initialFen = saved.initialFen; line = saved.line; cursor = saved.cursor;
+    reviewedGame = saved.reviewedGame; explorerSnapshot = saved.explorerSnapshot;
+    board.orientation(saved.orientation);
+    manualSnapshot = null; fenRequest++; reviewRequest++;
+    $id('fen-error').textContent = ''; $id('fen-state').textContent = '';
+    renderPlayers(); renderBoard();
+}
+
 function handleKeyboard(event) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target.closest('input, select, textarea, summary, [contenteditable="true"], dialog')) return;
     const targets = {ArrowLeft: cursor - 1, ArrowRight: cursor + 1, Home: 0, End: line.length};
@@ -415,13 +546,14 @@ function renderPosition(data) {
     for (const entry of data.moves) {
         const row = button('', () => play(entry.move), 'continuation');
         row.setAttribute('aria-label', `${entry.move} · ${entry.games} games`);
-        row.append(element('strong', `${entry.move} · ${entry.games}`));
-        row.append(element('span', `W ${entry.wins} / D ${entry.draws} / L ${entry.losses}${entry.unknown ? ' / ? ' + entry.unknown : ''}`, 'opening-results'));
-        row.append(element('span', `W ${entry.win_pct}% · D ${entry.draw_pct}% · L ${entry.loss_pct}%`, 'opening-results'));
-        if (entry.occurrences !== entry.games) row.append(element('span', `${entry.occurrences} total occurrences`, 'muted'));
-        row.append(distributionBar({games: entry.games, win: entry.wins, draw: entry.draws, loss: entry.losses,
-            win_pct: entry.win_pct, draw_pct: entry.draw_pct, loss_pct: entry.loss_pct}));
-        row.title = `W ${entry.win_pct}% · D ${entry.draw_pct}% · L ${entry.loss_pct}%`;
+        row.append(element('strong', entry.move), element('span', String(entry.games), 'continuation-count'));
+        const bar = distributionBar({games: entry.games, win: entry.wins, draw: entry.draws, loss: entry.losses,
+            win_pct: entry.win_pct, draw_pct: entry.draw_pct, loss_pct: entry.loss_pct});
+        [entry.win_pct, entry.draw_pct, entry.loss_pct].forEach((pct, i) => {
+            bar.children[i].textContent = pct >= 12 ? `${Math.round(pct)}%` : '';
+        });
+        row.append(bar);
+        row.title = `${entry.games} distinct games · W ${entry.wins} / D ${entry.draws} / L ${entry.losses} · ${entry.unknown || 0} unknown · ${entry.occurrences} occurrences`;
         $id('continuations').append(row);
     }
     if (!data.moves.length) $id('continuations').textContent = 'No recorded continuations.';
@@ -482,15 +614,19 @@ $id('clear-filters').onclick = () => {
     for (const [key, value] of Object.entries(defaults)) $id('filters').elements[key].value = value;
     $id('filters').requestSubmit();
 };
+$id('opening-back').onclick = goBackOpening;
 $id('all-openings').onclick = () => chooseOpening('');
 $id('history-mode').onchange = renderHistory;
 $id('tree-perspective').onchange = event => setPerspective(event.target.value);
 $id('opening-search').oninput = filterOpeningList;
 for (const node of document.querySelectorAll('[data-close-panel]')) node.onclick = () => setPanelVisible(node.dataset.closePanel, false);
+$id('show-database').onclick = () => setPanelVisible('database', !layout.database.visible);
 $id('show-filters').onclick = () => setPanelVisible('filters', !layout.filters.visible);
 $id('reset-layout').onclick = () => { layout = JSON.parse(JSON.stringify(defaultLayout)); applyLayout(); renderPanelOptions(); };
 document.addEventListener('keydown', handleKeyboard);
 $id('return-explorer').onclick = () => returnToExplorer();
+$id('fen-form').addEventListener('submit', submitFen);
+$id('restore-position').onclick = restoreOriginalPosition;
 $id('promotion').onclose = () => {
     const move = pendingPromotion; pendingPromotion = null;
     const piece = $id('promotion').returnValue;
@@ -508,7 +644,7 @@ try {
         pieceTheme: 'https://chessboardjs.com/img/chesspieces/wikipedia/{piece}.png',
         onDragStart: handleDragStart, onDrop: handleDrop, onSnapEnd: handleSnapEnd, onSnapbackEnd: handleSnapbackEnd
     });
-    $id('flip').onclick = () => { if (!busyMove()) { board.flip(); highlightBoard(); } };
+    $id('flip').onclick = () => { if (!busyMove()) { board.flip(); highlightBoard(); rememberWorkspace(); } };
     $id('reset').onclick = resetBoard;
     $id('start').onclick = () => navigate(0); $id('previous').onclick = () => navigate(cursor - 1);
     $id('next').onclick = () => navigate(cursor + 1); $id('end').onclick = () => navigate(line.length);
@@ -517,5 +653,6 @@ try {
         const width = Math.floor(entries[0].contentRect.width);
         if (width !== boardWidth && !busyMove()) { boardWidth = width; board.resize(); highlightBoard(); }
     }).observe(document.querySelector('.board-area'));
-    collectionPending = true; renderBoard(); loadSummary();
+    restoreWorkspace();
+    collectionPending = true; renderBoard(); loadSummary(true);
 } catch (error) { status('Board libraries could not load. Check your connection and reload.'); }

@@ -1,8 +1,10 @@
-"""Shared, bounded in-memory game samples for the Studio (no database)."""
+"""Shared parsed games, a bounded memory cache, and recoverable SQLite workspaces."""
 import io
-import time
 import secrets
 import re
+import hashlib
+import os
+import storage
 from datetime import date, datetime, timezone
 from collections import OrderedDict, Counter
 from functools import lru_cache
@@ -13,12 +15,13 @@ import chess
 import chess.pgn
 import requests
 from chessie import HEADERS, OPENING_BOOK, analyze_openings
-from openings import find_opening, normalize_move
-from position_tree import canonical_position_key, build_position_index
+from openings import index_for, normalize_move
+from position_tree import canonical_position_key, build_position_index, extend_position_index
+from clock_data import extract_clocks
 
-SAMPLE_LIMIT = 1000
-MAX_WORKSPACES = 8
-LIFETIME = 1800
+SAMPLE_LIMIT = max(1, min(1000, int(os.environ.get('CHESSIE_MAX_GAMES', '1000'))))
+MAX_WORKSPACES = max(1, int(os.environ.get('WORKSPACE_CACHE_SIZE', '2')))
+LIFETIME = storage.MAX_SECONDS
 WORKSPACES = OrderedDict()
 LOCK = RLock()
 LOAD_LOCK = Lock()
@@ -47,17 +50,7 @@ def position_key(board):
 @lru_cache(maxsize=1)
 def opening_prefix_tree():
     """Exact book prefixes for path context; never promote a partial match."""
-    root = {}
-    for entry in OPENING_BOOK:
-        node = root
-        moves = entry['moves'].split()
-        for move in moves:
-            node = node.setdefault(normalize_move(move), {})
-        label = dict(name=entry['name'], eco=entry['eco'], matched_ply=len(moves))
-        labels = node.setdefault('_labels', [])
-        if label not in labels:
-            labels.append(label)
-    return root
+    return index_for(OPENING_BOOK).trie
 
 
 def game_outcome(game):
@@ -151,7 +144,7 @@ def prepare_games(games, username, progress=None):
     for processed, raw in enumerate(games):
         report_progress(progress, stage='Processing PGNs', processed=processed,
                         valid=len(records), unreadable=skipped, duplicates=duplicates)
-        identity = raw.get('uuid') or raw.get('url') or raw.get('pgn')
+        identity = game_identity(raw)
         if identity in seen:
             duplicates += 1
             continue
@@ -180,7 +173,7 @@ def prepare_games(games, username, progress=None):
                 path_openings.append(labels)
             if not moves:
                 raise ValueError('No moves')
-            opening = find_opening(moves, OPENING_BOOK)
+            opening = index_for(OPENING_BOOK).match(moves, position_keys)
             name = opening['name'] if opening else 'Unknown'
             link = raw.get('url') or parsed.headers.get('Link', '')
             if urlparse(link).scheme not in ('http', 'https'):
@@ -190,8 +183,9 @@ def prepare_games(games, username, progress=None):
             if not re.fullmatch(r'[A-E][0-9]{2}', eco):
                 eco = ''
             record.update(_moves=moves, _opening=opening, _positions=positions,
+                          _timing=extract_clocks(parsed, raw),
                           _position_keys=position_keys, _path_openings=path_openings,
-                          id=str(len(records)), initial_fen=initial_fen,
+                          id=identity, initial_fen=initial_fen,
                           opening=name, color=color,
                           opponent=raw['black' if color == 'white' else 'white']['username'],
                           date=game_date(parsed.headers, raw), eco=eco,
@@ -206,43 +200,114 @@ def prepare_games(games, username, progress=None):
     return records, skipped
 
 
+def game_identity(raw):
+    # Source identifiers remain stable across batches, retries and process restarts.
+    source = raw.get('uuid') or raw.get('url') or raw.get('pgn') or ''
+    return hashlib.sha256(str(source).encode('utf-8')).hexdigest()
+
+
+def restore_game(record):
+    """Replay saved SAN to rebuild the index inputs; never reparse saved PGNs."""
+    board = chess.Board(record['initial_fen'])
+    keys = [position_key(board)]
+    positions = {keys[0]: []}
+    path_openings, labels = [[]], []
+    prefix = opening_prefix_tree() if keys[0] == position_key(chess.Board()) else {}
+    for san in record['_moves']:
+        positions.setdefault(position_key(board), []).append(san)
+        board.push_san(san)
+        keys.append(position_key(board))
+        positions.setdefault(keys[-1], [])
+        prefix = prefix.get(normalize_move(san), {})
+        labels = prefix.get('_labels', labels)
+        path_openings.append(labels)
+    # Old SQLite records can contain the former partial-prefix classification.
+    match = index_for(OPENING_BOOK).match(record['_moves'], keys)
+    record.update(_opening=match, opening=match['name'] if match else 'Unknown')
+    record.update(_position_keys=keys, _positions=positions, _path_openings=path_openings)
+    return record
+
+
+def cleanup_workspaces():
+    with LOCK:
+        for token in storage.cleanup():
+            WORKSPACES.pop(token, None)
+
+
+def save_game_details(token, identity, fields):
+    """Persist derived insight metadata and update the currently cached record."""
+    with LOCK:
+        storage.save_game_details(token, identity, fields)
+        cached = WORKSPACES.get(token)
+        if cached:
+            for record in cached['records']:
+                if record['id'] == identity:
+                    record.update(fields)
+                    break
+
+
+def create_workspace(username):
+    cleanup_workspaces()
+    token = secrets.token_urlsafe(24)
+    storage.create_workspace(token, username)
+    return token
+
+
+def append_games(token, records, examined_ids, job=None):
+    # Readers see either the old or the new complete batch, never half an index.
+    with LOCK:
+        data = get_workspace(token, touch=False)
+        added = storage.save_batch(token, records, examined_ids, job)
+        cached = WORKSPACES[token]
+        extend_position_index(cached['position_index'], added)
+        cached['records'] = data['records'] + added
+        cached['summaries'] = {}
+        cached['revision'] = storage.metadata(token)['revision']
+        return added
+
+
 def load_workspace(username, progress=None):
-    report_progress(progress, stage='Waiting for game loader')
-    # Serialise sample creation, but never hold the workspace read lock during
-    # downloads: existing boards and progress requests remain responsive.
+    """Compatibility helper for direct Python callers; web loading is progressive."""
     with LOAD_LOCK:
         with LOCK:
-            now = time.monotonic()
-            for token in list(WORKSPACES):
-                if now - WORKSPACES[token]['created'] > LIFETIME:
-                    del WORKSPACES[token]
-            for token, data in WORKSPACES.items():
+            for token, data in list(WORKSPACES.items()):
                 if data['username'].lower() == username.lower():
-                    report_progress(progress, stage='Reusing loaded games', retrieved=data['fetched'],
-                                    processed=data['fetched'], valid=len(data['records']), unreadable=data['skipped'],
-                                    duplicates=data['fetched'] - len(data['records']) - data['skipped'], reused=True)
+                    try:
+                        current = get_workspace(token)
+                    except LookupError:
+                        continue
+                    report_progress(progress, stage='Reusing loaded games', retrieved=current['fetched'],
+                                    processed=current['fetched'], valid=len(current['records']),
+                                    unreadable=current['skipped'], duplicates=0, reused=True)
                     return token
         games = fetch_sample(username, progress) if progress else fetch_sample(username)
         records, skipped = prepare_games(games, username, progress)
         report_progress(progress, stage='Building position tree')
-        index = build_position_index(records)
-        report_progress(progress, stage='Preparing workspace')
-        token = secrets.token_urlsafe(24)
-        with LOCK:
-            WORKSPACES[token] = dict(username=username, records=records, skipped=skipped,
-                                     position_index=index,
-                                     fetched=len(games), created=time.monotonic(), summaries={})
-            while len(WORKSPACES) > MAX_WORKSPACES:
-                WORKSPACES.popitem(last=False)
+        token = create_workspace(username)
+        job = dict(state='done', retrieved=len(games), processed=len(games),
+                   valid=len(records), unreadable=skipped, requested=len(games))
+        append_games(token, records, [game_identity(g) for g in games], job)
         return token
 
 
-def get_workspace(token):
+def get_workspace(token, touch=True):
+    if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{32}', token):
+        raise LookupError('Invalid workspace link. Enter a username to start again.')
     with LOCK:
+        meta = storage.metadata(token, touch=touch)
         data = WORKSPACES.get(token)
-        if not data or time.monotonic() - data['created'] > LIFETIME:
-            raise LookupError('This workspace expired. Enter the username again to reload games.')
-        return data
+        if data is None or data['revision'] != meta['revision']:
+            records = [restore_game(record) for record in storage.read_games(token)]
+            data = dict(**meta, records=records, position_index=build_position_index(records), summaries={})
+            WORKSPACES[token] = data
+        data.update(meta)
+        job = storage.read_job(token) or {}
+        data.update(fetched=job.get('retrieved', len(data['records'])), skipped=job.get('unreadable', 0))
+        WORKSPACES.move_to_end(token)
+        while len(WORKSPACES) > MAX_WORKSPACES:
+            WORKSPACES.popitem(last=False)
+        # Lists are replaced on publication; this snapshot keeps a reader's collection stable.
+        return dict(data)
 
 
 def filters_from(values):
@@ -251,7 +316,7 @@ def filters_from(values):
     except (TypeError, ValueError):
         raise ValueError('Game count must be a whole number.')
     if not 1 <= count <= SAMPLE_LIMIT:
-        raise ValueError('Game count must be between 1 and 1000.')
+        raise ValueError(f'Game count must be between 1 and {SAMPLE_LIMIT}.')
     filters = dict(num_games=count)
     for key, allowed in [('time_class', ('all', 'bullet', 'blitz', 'rapid', 'daily')),
                          ('color', ('all', 'white', 'black')),
@@ -290,20 +355,27 @@ def filters_from(values):
     return filters
 
 
+def matches_metadata(game, filters):
+    """Fields available directly from an archive or the corresponding saved record."""
+    return ((filters['time_class'] == 'all' or game.get('time_class') == filters['time_class'])
+            and (filters['rated'] == 'all' or game.get('rated') is (filters['rated'] == 'rated'))
+            and (filters['color'] == 'all' or game['color'] == filters['color'])
+            and (not filters.get('opponents') or game['opponent'].lower() in filters['opponents'].split(','))
+            and matches_verdict(game, filters.get('verdict', 'all')))
+
+
+def matches_game_filters(game, filters):
+    return (matches_metadata(game, filters)
+            and (not filters.get('eco') or game['eco'] == filters['eco'])
+            and (not filters.get('year') or game['date'][:4] == filters['year'])
+            and (not filters.get('start_date') or game['date'] >= filters['start_date'])
+            and (not filters.get('end_date') or (game['date'] and game['date'] <= filters['end_date'])))
+
+
 def select_games(data, filters, opening='', opening_scope='exact'):
     if opening_scope not in ('exact', 'group'):
         raise ValueError('Invalid opening scope.')
-    opponents = filters.get('opponents', '').split(',') if filters.get('opponents') else []
-    games = [g for g in data['records']
-             if (filters['time_class'] == 'all' or g.get('time_class') == filters['time_class'])
-             and (filters['color'] == 'all' or g['color'] == filters['color'])
-             and (filters['rated'] == 'all' or g.get('rated') is (filters['rated'] == 'rated'))
-             and matches_verdict(g, filters.get('verdict', 'all'))
-             and (not opponents or g['opponent'].lower() in opponents)
-             and (not filters.get('eco') or g['eco'] == filters['eco'])
-             and (not filters.get('year') or g['date'][:4] == filters['year'])
-             and (not filters.get('start_date') or (g['date'] and g['date'] >= filters['start_date']))
-             and (not filters.get('end_date') or (g['date'] and g['date'] <= filters['end_date']))]
+    games = [g for g in data['records'] if matches_game_filters(g, filters)]
     # Unknown dates remain last in either direction; sort before the count limit.
     dated = sorted((g for g in games if g['date']), key=lambda g: (g['date'], g.get('end_time') or 0),
                    reverse=filters.get('sort', 'newest') == 'newest')
@@ -314,7 +386,7 @@ def select_games(data, filters, opening='', opening_scope='exact'):
 
 
 def summary(data, filters, opening='', opening_scope='exact'):
-    key = (tuple(filters.items()), opening, opening_scope)
+    key = (data.get('revision', 0), tuple(filters.items()), opening, opening_scope)
     with LOCK:
         if key not in data['summaries']:
             result = analyze_openings(data['username'], prepared_games=select_games(data, filters, opening, opening_scope))
@@ -333,6 +405,7 @@ def public_game(game):
     record['player'] = game['players'][game['color']]['username']
     record['player_rating'] = game['players'][game['color']]['rating']
     record['opponent_rating'] = game['players']['black' if game['color'] == 'white' else 'white']['rating']
+    record['opening_evidence'] = game.get('_opening') or None
     record['opening_match_percentage'] = (game.get('_opening') or {}).get('match_percentage')
     return record
 
@@ -341,7 +414,10 @@ def position_history(games, board, index=None):
     key = position_key(board)
     if index is None:
         index = build_position_index(games)
-    node = index.get(key, {'games': {}, 'moves': {}})
+    with LOCK:
+        current = index.get(key, {'games': {}, 'moves': {}})
+        node = dict(games={ident: list(plies) for ident, plies in current['games'].items()},
+                    moves={san: set(ids) for san, ids in current['moves'].items()})
     # A set also protects callers that accidentally supply a record twice.
     matching = {g['id']: g for g in games if g['id'] in node['games']}
     ids = set(matching)

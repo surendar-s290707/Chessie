@@ -1,0 +1,39 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt
+      - run: python -B -m unittest discover -s tests -v
+      - run: |
+          node tests/test_board_controls.cjs
+          node tests/test_evaluation.cjs
+          node tests/test_loading_ui.cjs
+          node tests/test_progress.cjs
+          node tests/test_insights_ui.cjs
+          node tests/test_insight_visuals.cjs
+          node tests/test_relationships.cjs
+      - name: Build Linux image and verify Stockfish UCI
+        run: docker build -t chessie:test .
+      - name: Verify Free-sized container readiness and temporary storage
+        run: |
+          docker run -d --name chessie --memory=512m --cpus=0.1 -p 10000:10000 -e CHESSIE_EPHEMERAL=1 -e CHESSIE_MAX_GAMES=200 -e WORKSPACE_CACHE_SIZE=1 -e LOADING_MAX_ACTIVE=1 chessie:test
+          for attempt in $(seq 1 30); do
+            if curl --fail http://localhost:10000/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs chessie
+          exit 1
+      - name: Record container resources
+        if: always()
+        run: docker stats --no-stream chessie || true

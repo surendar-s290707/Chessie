@@ -1,6 +1,7 @@
 import contextlib
 import io
 import unittest
+from support import DatabaseTestCase
 from unittest.mock import patch
 
 import chess
@@ -17,8 +18,19 @@ def record(moves, ident, color='white', time_class='rapid', rated=True):
                 url=f'https://www.chess.com/game/live/{ident}')
 
 
-class WorkspaceTests(unittest.TestCase):
+class WorkspaceTests(DatabaseTestCase):
+    def test_average_length_is_plies_with_hand_checkable_example(self):
+        raw = [record('1. e4 e5 2. Nf3 1-0', 'short'),
+               record('1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 1-0', 'long')]
+        token = workspace.create_workspace('Alice')
+        records, _ = workspace.prepare_games(raw, 'Alice')
+        workspace.append_games(token, records, [game['id'] for game in records])
+        result = workspace.summary(workspace.get_workspace(token), workspace.filters_from({}))
+        self.assertEqual(result['games_analyzed'], 2)
+        self.assertEqual(result['avg_game_length'], 5.5)  # (3 + 8) / 2 plies
+
     def setUp(self):
+        super().setUp()
         workspace.WORKSPACES.clear()
         self.raw = [record('1. e4 e5 2. Nf3 Nc6 3. Bb5 1-0', '1'),
                     record('1. Nf3 Nc6 2. e4 e5 3. Bb5 1-0', '2', 'black', 'blitz', False),
@@ -29,7 +41,7 @@ class WorkspaceTests(unittest.TestCase):
         self.filters = workspace.filters_from({})
 
     def test_landing_submission_reuses_collection(self):
-        with patch('workspace.fetch_sample') as fetch:
+        with patch('workspace.fetch_sample') as fetch, patch('app.start_loading', return_value=self.token) as start:
             self.assertEqual(self.client.get('/').status_code, 200)
             response = self.client.get('/analyze?username=Alice&color=black&rated=unrated')
             self.assertEqual(response.status_code, 302)
@@ -124,7 +136,8 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(get.call_args.kwargs['timeout'], (5, 20))
         import requests
         with patch('workspace.fetch_sample', side_effect=requests.Timeout()):
-            self.assertEqual(self.client.get('/analyze?username=Other').status_code, 502)
+            with patch('loading.Thread'):
+                self.assertEqual(self.client.get('/analyze?username=Other').status_code, 302)
 
     def test_invalid_games_are_visible_as_exclusions(self):
         with patch('chess.pgn.LOGGER.error'):
@@ -138,7 +151,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.client.post('/position', json=[]).status_code, 400)
         self.assertEqual(self.client.post('/position', json=dict(workspace=self.token, fen='bad')).status_code, 400)
         self.assertEqual(self.client.get('/workspace-data?workspace=missing').status_code, 400)
-        workspace.WORKSPACES[self.token]['created'] -= workspace.LIFETIME + 1
+        import storage
+        with storage.connection() as db:
+            db.execute('UPDATE workspaces SET created=created-? WHERE token=?', (workspace.LIFETIME + 1, self.token))
         self.assertEqual(self.client.get('/studio', query_string=dict(workspace=self.token)).status_code, 400)
 
 
